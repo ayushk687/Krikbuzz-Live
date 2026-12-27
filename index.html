@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Krikbuzz Live</title><link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#0b5d3b">
+<style>
+:root{color-scheme:light dark;--g:#0b5d3b;--line:#8885}
+body{margin:0;font:16px/1.5 system-ui,sans-serif}
+header{background:var(--g);color:#fff;padding:12px 16px;position:sticky;top:0}
+header h1{font-size:1rem;margin:0}#score{font-size:2.6rem;font-weight:800;font-variant-numeric:tabular-nums}
+main{max-width:900px;margin:auto;padding:0 16px;display:grid;gap:0 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+section{border-bottom:1px solid var(--line);padding:8px 0 16px}h2{font-size:1.1rem}
+ul,ol{padding-left:20px}.scroll{max-height:300px;overflow:auto;list-style:none;padding:0}
+input,button{font:inherit;padding:10px;margin:2px 0;border-radius:6px;border:1px solid var(--line)}
+button{background:var(--g);color:#fff;cursor:pointer}:focus-visible{outline:3px solid #f5a623}
+#msg{position:fixed;bottom:0;left:0;right:0;background:#222;color:#fff;padding:10px 16px}#msg:empty{display:none}
+</style></head><body>
+<header><h1>Krikbuzz Live</h1><div id="score">Loading…</div><div id="sub"></div><div id="conn" role="status">Connecting</div></header>
+<main>
+<section id="sum" hidden aria-live="polite"><h2>Last innings</h2><p id="sumtext"></p><ul id="hl"></ul></section>
+<section><h2>Ball by ball</h2><ul id="feed" class="scroll" tabindex="0"><li>Waiting for the first ball.</li></ul></section>
+<section id="account"><h2>Join in</h2><form id="authf">
+<input id="name" aria-label="Name (sign up only)" placeholder="Name (sign up only)">
+<input id="email" type="email" aria-label="Email" placeholder="Email" required>
+<input id="pass" type="password" aria-label="Password" placeholder="Password" minlength="6" required>
+<button value="login">Log in</button> <button value="signup">Sign up</button></form></section>
+<section><h2>Predict the next over</h2><p id="open"></p><div id="picks"></div><h2>Leaderboard</h2><ol id="board"><li>No predictions yet.</li></ol></section>
+<section><h2>Fan chat</h2><ul id="chat" class="scroll" tabindex="0" aria-live="polite"></ul><form id="chatf"><input id="text" aria-label="Chat message" maxlength="300" required> <button>Send</button></form></section>
+<section><h2>Ask the match</h2><form id="askf"><input id="question" aria-label="Question" placeholder="Who is the top scorer?" maxlength="200" required> <button>Ask</button> <button type="button" id="mic" hidden>Speak</button></form><p id="ans" aria-live="polite"></p></section>
+</main><div id="msg" role="alert"></div>
+<script>
+const $=id=>document.getElementById(id),base='/api/matches/demo';
+let token='',seq=0,delay=500,timer;
+try{token=localStorage.t||''}catch{}
+const say=t=>{$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4000)};
+async function api(url,body){
+  const r=await fetch(url,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:body&&JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){if(r.status===401)setToken('');throw Error(d.error||'Request failed')}
+  return d}
+function setToken(t){token=t;try{localStorage.t=t}catch{}$('account').hidden=!!t}
+setToken(token);
+function li(list,text,id,top){const e=document.createElement('li');e.textContent=text;if(id)e.id=id;
+  if(list.dataset.on!=='1'){list.textContent='';list.dataset.on='1'}
+  top?list.prepend(e):list.append(e);if(list.children.length>150)(top?list.lastChild:list.firstChild).remove()}
+function ball(b){if(b.seq<=seq)return;seq=b.seq;
+  $('score').textContent=b.score+'/'+b.wickets;
+  $('sub').textContent=`${b.battingTeam}, innings ${b.innings}, ${b.overs} overs, run rate ${b.runRate}`;
+  li($('feed'),`${b.over}.${b.ballInOver} ${b.commentary}`,'b'+b.seq,true);
+  recent=[...recent.filter(x=>x.seq<b.seq),b].slice(-30);try{localStorage.balls=JSON.stringify(recent)}catch{}}
+recent.forEach(ball);
+function showSum(s){if(!s)return;$('sum').hidden=false;$('sumtext').textContent=`${s.headline} ${s.score}.`;
+  $('hl').replaceChildren(...s.highlights.map(t=>{const e=document.createElement('li');e.textContent=t;return e}))}
+let recent=[];
+try{recent=JSON.parse(localStorage.balls||'[]')}catch{}
+async function refresh(){try{
+  api(base+'/summary').then(d=>showSum(d.summary)).catch(()=>{});
+  const [m,l]=await Promise.all([api('/api/matches'),api(base+'/leaderboard')]);
+  const o=m.matches[0].nextOver;$('open').textContent=`Innings ${o.innings}, over ${o.over}. Runs in this over:`;
+  $('picks').replaceChildren(...['0-5','6-10','11+'].map(bucket=>{const x=document.createElement('button');x.textContent=bucket;
+    x.onclick=()=>api(base+'/predictions',{...o,bucket}).then(()=>say('Prediction saved'),e=>say(e.message));return x}));
+  if(l.leaderboard.length){$('board').dataset.on='';$('board').textContent='';l.leaderboard.forEach(u=>li($('board'),`${u.name}: ${u.points}`))}
+}catch(e){say('Could not refresh: '+e.message)}}
+function connect(){
+  const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?matchId=demo&since=${seq}`);
+  ws.onopen=()=>{$('conn').textContent='Live';delay=500;refresh();
+    api(base+'/chat').then(d=>{$('chat').dataset.on='';$('chat').textContent=d.messages.length?'':'No messages yet. Say hello.';d.messages.forEach(m=>li($('chat'),`${m.name}: ${m.text}`))},e=>say(e.message))};
+  ws.onmessage=e=>{const d=JSON.parse(e.data);
+    if(d.type==='ball'){const over=d.ballInOver===1||d.overEnd;ball(d);if(over)refresh()}
+    if(d.type==='commentary'&&$('b'+d.seq)){const n=$('b'+d.seq);n.textContent=n.textContent.split(' ')[0]+' '+d.text}
+    if(d.type==='chat')li($('chat'),`${d.name}: ${d.text}`);
+    if(d.type==='summary')showSum(d);
+    if(d.type==='leaderboard')refresh()};
+  ws.onclose=()=>{$('conn').textContent='Offline. Reconnecting…';setTimeout(connect,delay+Math.random()*500);delay=Math.min(delay*2,8000)}}
+api('/api/matches').then(m=>{seq=Math.max(seq,m.matches[0].seq-30)}).catch(()=>{}).finally(connect);
+$('authf').onsubmit=e=>{e.preventDefault();const k=e.submitter?.value||'login';
+  api('/api/auth/'+k,{email:$('email').value,password:$('pass').value,name:$('name').value}).then(d=>{setToken(d.token);say('Welcome, '+d.user.name)},x=>say(x.message))};
+$('chatf').onsubmit=e=>{e.preventDefault();api(base+'/chat',{text:$('text').value}).then(()=>$('text').value='',x=>say(x.message))};
+$('askf').onsubmit=e=>{e.preventDefault();$('ans').textContent='Checking the scorebook…';
+  api(base+'/ask',{question:$('question').value}).then(d=>$('ans').textContent=d.answer,x=>{$('ans').textContent='';say(x.message)})};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){$('mic').hidden=false;$('mic').onclick=()=>{const r=new SR();r.lang='en-IN';
+  r.onresult=e=>{$('question').value=e.results[0][0].transcript;$('askf').requestSubmit()};
+  r.onerror=()=>say('Could not hear you. Type your question instead.');r.start();say('Listening…')}}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+</script></body></html>
